@@ -15,12 +15,26 @@ macOS 原生 SwiftUI 工具：把一个项目的本地参数、签名材料导�
 - 项目可选用 `.private-config.json` 描述要导出的文件；没有时自动发现常见敏感文件；
 - 内置「导出 Mac 证书」按钮，可独立把登录钥匙串中的代码签名身份导出为带密码的 `.p12`，不需要先选择项目。
 
+## 下载
+
+- [Gitee Releases v1.3](https://gitee.com/david0506/private-config-tool/releases/tag/v1.3)
+- 发布包已用 Developer ID 签名，并完成 Apple 公证和装订。
+
 ## 构建
 
 ```bash
 ./build-private-config.sh
 open PrivateConfigTool.app
 ```
+
+正式发布构建：
+
+```bash
+NOTARY_PROFILE=tvguard-notary ./build-private-config.sh
+```
+
+脚本会自动查找 `Developer ID Application` 身份，签名后提交 Apple 公证，
+成功后自动 `stapler` 装订；没有签名身份时退回 ad-hoc 本地构建。
 
 产物：
 
@@ -29,7 +43,7 @@ PrivateConfigTool.app
 PrivateConfigTool.zip
 ```
 
-App 使用 ad-hoc 签名，适合本机/可信传输使用。
+正式发布包使用 Developer ID + 公证；本地无签名身份时才会使用 ad-hoc。
 
 ## 使用
 
@@ -60,7 +74,7 @@ App 使用 ad-hoc 签名，适合本机/可信传输使用。
 
 工具只处理项目目录里的文件，不会读取钥匙串或云控制台：
 
-- macOS 的 Apple Developer ID 证书/私钥不会自动从 Keychain 导出；需要手动导出 `.p12` 并放到 `private/certs/`；
+- 项目配置包不会自动包含钥匙串证书；可用标题栏的「导出 Mac 证书」按钮单独导出，或手动导出 `.p12` 并放到 `private/certs/`；
 - 公证 profile、Apple ID 和 app-specific password 不是证书文件，需要单独保存并重建；
 - 微信云托管的环境变量（`MYSQL_URL`、`WX_SECRET` 等）不在项目文件里，需要单独存到密码管理器；
 - Gitee token 不建议保存到归档里。

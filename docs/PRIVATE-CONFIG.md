@@ -20,7 +20,7 @@ PrivateConfigTool.app
 macos/PrivateConfigTool.zip
 ```
 
-App 使用 ad-hoc 签名，适合本机/可信传输使用。
+发布包使用 Developer ID 签名并完成 Apple 公证/装订；本地无签名身份时才会使用 ad-hoc。
 
 ## 导出
 

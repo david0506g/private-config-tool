@@ -988,7 +988,7 @@ struct ContentView: View {
                 .font(.system(size: 10.5))
                 .foregroundColor(Palette.muted)
             Spacer()
-            Text("Private Config Tool 1.3")
+            Text("Private Config Tool 1.4")
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundColor(Palette.muted.opacity(0.65))
         }

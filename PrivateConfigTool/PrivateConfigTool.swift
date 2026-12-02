@@ -534,6 +534,67 @@ final class PrivateConfigModel: ObservableObject {
         return value.isEmpty ? nil : value
     }
 
+    // MARK: Standalone certificate export
+
+    func exportMacCertificates() {
+        let identities = securityIdentities().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identities.isEmpty else {
+            fail("没有找到代码签名身份。请确认登录钥匙串里有 Apple Development / Developer ID Application 证书。")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "导出 Mac 开发者证书"
+        alert.informativeText = """
+        将从登录钥匙串导出代码签名身份（包含私钥）到 .p12。
+
+        \(identities)
+
+        系统随后会要求设置 .p12 的保护密码；请把密码单独保存。
+        """
+        alert.addButton(withTitle: "选择保存位置")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let panel = NSSavePanel()
+        panel.title = "导出 Mac 开发者证书"
+        panel.nameFieldStringValue = "Mac-Developer-Identities-\(timeStampForFile()).p12"
+        panel.allowedFileTypes = ["p12"]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? FileManager.default.removeItem(at: url)
+        setBusy(true)
+        defer { setBusy(false) }
+        let keychain = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Keychains/login.keychain-db")
+        let (code, output) = runProcess("/usr/bin/security", [
+            "export", "-t", "identities", "-f", "pkcs12",
+            "-k", keychain.path, "-o", url.path
+        ])
+        guard code == 0, FileManager.default.fileExists(atPath: url.path) else {
+            fail("证书导出失败：\(output)")
+            return
+        }
+        if let data = try? Data(contentsOf: url) {
+            append("已导出 Mac 证书: \(url.path)")
+            append("大小: \(byteText(data.count))，SHA-256: \(sha256(data))")
+        } else {
+            append("已导出 Mac 证书: \(url.path)")
+        }
+        append("p12 密码由系统弹窗设置；不要把密码和 p12 放在一起。")
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func setBusy(_ value: Bool) {
+        busy = value
+    }
+
+    func timeStampForFile() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd"
+        return formatter.string(from: Date())
+    }
+
     // MARK: Editing
 
     func beginEdit(_ id: UUID) {
@@ -612,6 +673,9 @@ struct ContentView: View {
                     .foregroundColor(.secondary)
             }
             Spacer()
+            Button("导出 Mac 证书") { model.exportMacCertificates() }
+                .buttonStyle(.bordered)
+                .disabled(model.busy)
             if model.busy { ProgressView().controlSize(.small) }
         }
     }

@@ -51,7 +51,7 @@ App 使用 ad-hoc 签名，适合本机/可信传输使用。
 
 工具只处理项目目录里的文件，不会读取钥匙串或云控制台：
 
-- macOS 的 Apple Developer ID 证书/私钥不会自动从 Keychain 导出；需要手动导出 `.p12` 并放到 `private/certs/`；
+- 可以用 App 标题栏右侧的「导出 Mac 证书」按钮单独导出钥匙串中的代码签名身份；也可以手动导出 `.p12` 并放到 `private/certs/`；
 - 公证 profile、Apple ID 和 app-specific password 不是证书文件，需要单独保存并重建；
 - 微信云托管的环境变量（`MYSQL_URL`、`WX_SECRET` 等）不在项目文件里，需要单独存到密码管理器；
 - Gitee token 不建议保存到归档里。

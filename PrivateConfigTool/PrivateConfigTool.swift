@@ -644,24 +644,106 @@ final class PrivateConfigModel: ObservableObject {
 
 // MARK: - UI
 
+private enum Palette {
+    static let bg = Color(red: 0.035, green: 0.055, blue: 0.09)
+    static let bg2 = Color(red: 0.02, green: 0.032, blue: 0.055)
+    static let card = Color(red: 0.07, green: 0.105, blue: 0.16)
+    static let field = Color(red: 0.045, green: 0.07, blue: 0.11)
+    static let stroke = Color.white.opacity(0.09)
+    static let accent = Color(red: 0.98, green: 0.73, blue: 0.30)
+    static let accentSoft = Color(red: 0.98, green: 0.73, blue: 0.30).opacity(0.14)
+    static let text = Color.white.opacity(0.92)
+    static let muted = Color(red: 0.62, green: 0.68, blue: 0.76)
+    static let green = Color(red: 0.44, green: 0.84, blue: 0.63)
+    static let red = Color(red: 0.96, green: 0.42, blue: 0.40)
+    static let darkText = Color(red: 0.08, green: 0.10, blue: 0.13)
+}
+
+private struct CardModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Palette.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Palette.stroke, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 7)
+    }
+}
+
+private extension View {
+    func cardStyle() -> some View { modifier(CardModifier()) }
+}
+
+private struct PrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(Palette.darkText)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Palette.accent.opacity(configuration.isPressed ? 0.78 : 1))
+            )
+            .shadow(color: Palette.accent.opacity(0.18), radius: 8, x: 0, y: 3)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+    }
+}
+
+private struct SecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundColor(Palette.text)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.13 : 0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Palette.stroke, lineWidth: 1)
+            )
+    }
+}
+
+private struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundColor(configuration.isPressed ? Palette.accent : Palette.muted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+    }
+}
+
 struct ContentView: View {
     @StateObject private var model = PrivateConfigModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            modeRow
-            projectRow
-            toolbar
-            fileList
-            logView
-        }
-        .padding(18)
-        .frame(minWidth: 900, minHeight: 720)
-        .sheet(item: $model.editing) { item in
-            EditView(item: item) { updated in
-                model.saveEdit(updated)
+        ZStack {
+            LinearGradient(colors: [Palette.bg, Palette.bg2],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                workspaceCard
+                actionBar
+                fileCard
+                logCard
+                footer
             }
+            .padding(22)
+        }
+        .frame(minWidth: 980, minHeight: 760)
+        .preferredColorScheme(.dark)
+        .sheet(item: $model.editing) { item in
+            EditView(item: item) { updated in model.saveEdit(updated) }
         }
         .alert("操作失败", isPresented: $model.showError) {
             Button("好") {}
@@ -671,127 +753,246 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(LinearGradient(colors: [Palette.accent, Color(red: 0.90, green: 0.58, blue: 0.18)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "lock.doc.fill")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundColor(Palette.darkText)
+            }
+            .frame(width: 52, height: 52)
+            .shadow(color: Palette.accent.opacity(0.18), radius: 10, x: 0, y: 4)
+
             VStack(alignment: .leading, spacing: 3) {
                 Text("项目敏感配置")
-                    .font(.system(size: 24, weight: .bold))
+                    .font(.system(size: 25, weight: .bold))
+                    .foregroundColor(Palette.text)
                 Text("导出配置包（ZIP）；导入前预览、勾选和编辑。不加密，便于手动检查。")
                     .font(.system(size: 12))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Palette.muted)
             }
             Spacer()
             Button("导出 Mac 证书") { model.exportMacCertificates() }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButtonStyle())
                 .disabled(model.busy)
-            if model.busy { ProgressView().controlSize(.small) }
+            if model.busy {
+                ProgressView().controlSize(.small).tint(Palette.accent)
+            }
         }
     }
 
-    private var modeRow: some View {
-        Picker("模式", selection: $model.mode) {
-            ForEach(ToolMode.allCases) { Text($0.rawValue).tag($0) }
+    private var workspaceCard: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                Text("模式")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(Palette.muted)
+                Picker("模式", selection: $model.mode) {
+                    ForEach(ToolMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 250)
+                .onChange(of: model.mode) { _ in model.reset() }
+                Spacer()
+                Text(model.mode == .export ? "生成配置包" : "从配置包恢复")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Palette.muted)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+
+            HStack(spacing: 12) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(Palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("项目文件夹")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(Palette.muted)
+                    Text(model.projectURL?.path ?? "未选择")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Palette.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                Button("选择项目") { chooseProject() }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .pickerStyle(.segmented)
-        .frame(width: 260)
-        .onChange(of: model.mode) { _ in model.reset() }
+        .cardStyle()
     }
 
-    private var projectRow: some View {
-        HStack {
-            Text("项目文件夹：")
-                .font(.system(size: 12, weight: .semibold))
-            Text(model.projectURL?.path ?? "未选择")
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            Button("选择项目") { chooseProject() }
-        }
-    }
-
-    private var toolbar: some View {
+    private var actionBar: some View {
         HStack(spacing: 8) {
             if model.mode == .export {
                 Button("重新扫描") { model.scanProject() }
+                    .buttonStyle(SecondaryButtonStyle())
                 Button("添加文件") { addFiles() }
-                Button("全选") { model.selectAll(true) }
-                Button("取消全选") { model.selectAll(false) }
+                    .buttonStyle(SecondaryButtonStyle())
                 Spacer()
                 Button("导出配置包") { chooseExportDestination() }
+                    .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
+                    .disabled(model.files.filter { $0.selected }.isEmpty)
             } else {
-                Button("选择归档文件夹/ZIP") { chooseBundle() }
-                Button("全选") { model.selectAll(true) }
-                Button("取消全选") { model.selectAll(false) }
+                Button("选择配置包") { chooseBundle() }
+                    .buttonStyle(SecondaryButtonStyle())
                 Spacer()
                 Button("应用导入") { model.applyImport() }
+                    .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.files.isEmpty)
+                    .disabled(model.files.isEmpty || model.projectURL == nil)
             }
         }
-        .disabled(model.busy)
     }
 
-    private var fileList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(model.mode == .export ? "导出文件预览" : "导入文件预览")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text("\(model.files.filter { $0.selected }.count)/\(model.files.count) 已选")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-            }
-            List {
-                ForEach($model.files) { $file in
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: $file.selected).labelsHidden()
-                        Image(systemName: file.isCertificate ? "lock.shield" : "doc.text")
-                            .foregroundColor(file.isCertificate ? .orange : .secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(file.relativePath)
-                                .font(.system(size: 12, design: .monospaced))
-                            Text(file.status)
-                                .font(.system(size: 10.5))
-                                .foregroundColor(file.status.contains("失败") ? .red : .secondary)
-                        }
-                        Spacer()
-                        Text(byteText(file.size))
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.secondary)
-                        Button("编辑") { model.beginEdit(file.id) }
-                            .buttonStyle(.borderless)
-                    }
+    private var fileCard: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("文件清单")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Palette.text)
+                Text("\(model.files.count)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(Palette.accent)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 2)
+                    .background(Capsule().fill(Palette.accentSoft))
+                Spacer()
+                Text("\(model.files.filter { $0.selected }.count) 已选")
+                    .font(.system(size: 11))
+                    .foregroundColor(Palette.muted)
+                Button("全选") { model.selectAll(true) }
+                    .buttonStyle(QuietButtonStyle())
+                Button("取消全选") { model.selectAll(false) }
+                    .buttonStyle(QuietButtonStyle())
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Rectangle().fill(Palette.stroke).frame(height: 1)
+
+            if model.files.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: model.mode == .export ? "folder.badge.questionmark" : "shippingbox")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundColor(Palette.muted.opacity(0.7))
+                    Text(model.mode == .export ? "选择项目后开始扫描" : "选择一个配置包开始预览")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Palette.muted)
+                    Text(model.mode == .export ? "会自动发现 .env、local.properties、private/ 和证书等文件"
+                                               : "支持本工具导出的 ZIP，或已解压的文件夹")
+                        .font(.system(size: 11))
+                        .foregroundColor(Palette.muted.opacity(0.75))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach($model.files) { $file in
+                            fileRow($file)
+                            Rectangle().fill(Palette.stroke).frame(height: 1)
+                                .padding(.leading, 58)
+                        }
+                    }
                 }
             }
-            .frame(minHeight: 260)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .cardStyle()
     }
 
-    private var logView: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func fileRow(_ file: Binding<PrivateFile>) -> some View {
+        HStack(spacing: 12) {
+            Toggle("", isOn: file.selected)
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+            ZStack {
+                Circle().fill(file.wrappedValue.isCertificate ? Palette.accentSoft : Color.white.opacity(0.06))
+                Image(systemName: file.wrappedValue.isCertificate ? "lock.shield.fill" : "doc.text.fill")
+                    .font(.system(size: 12))
+                    .foregroundColor(file.wrappedValue.isCertificate ? Palette.accent : Palette.muted)
+            }
+            .frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(file.wrappedValue.relativePath)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(Palette.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(file.wrappedValue.status)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(statusColor(file.wrappedValue.status))
+            }
+            Spacer()
+            Text(byteText(file.wrappedValue.size))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundColor(Palette.muted)
+            Button("编辑") { model.beginEdit(file.wrappedValue.id) }
+                .buttonStyle(QuietButtonStyle())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .opacity(file.wrappedValue.selected ? 1 : 0.55)
+    }
+
+    private func statusColor(_ status: String) -> Color {
+        if status.contains("失败") { return Palette.red }
+        if status.contains("通过") { return Palette.green }
+        return Palette.muted
+    }
+
+    private var logCard: some View {
+        VStack(spacing: 0) {
             HStack {
-                Text("日志")
+                Image(systemName: "terminal")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Palette.accent)
+                Text("日志")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Palette.text)
                 Spacer()
                 Button("清空") { model.log = "" }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(QuietButtonStyle())
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            Rectangle().fill(Palette.stroke).frame(height: 1)
             ScrollView {
                 Text(model.log.isEmpty ? "等待操作…" : model.log)
                     .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(model.log.isEmpty ? Palette.muted.opacity(0.6) : Palette.text.opacity(0.82))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+                    .padding(10)
             }
-            .frame(height: 110)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .frame(height: 118)
         }
+        .cardStyle()
+    }
+
+    private var footer: some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10))
+                .foregroundColor(Palette.accent.opacity(0.8))
+            Text("配置包是明文 ZIP，包含私钥/密码等敏感内容，请妥善保管。")
+                .font(.system(size: 10.5))
+                .foregroundColor(Palette.muted)
+            Spacer()
+            Text("Private Config Tool 1.2")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(Palette.muted.opacity(0.65))
+        }
+        .padding(.horizontal, 2)
     }
 
     private func chooseProject() {
@@ -802,9 +1003,7 @@ struct ContentView: View {
         panel.prompt = "选择项目文件夹"
         if panel.runModal() == .OK, let url = panel.url {
             model.projectURL = url
-            if model.mode == .export {
-                model.scanProject()
-            }
+            if model.mode == .export { model.scanProject() }
         }
     }
 
@@ -814,9 +1013,7 @@ struct ContentView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.prompt = "添加文件"
-        if panel.runModal() == .OK {
-            model.addFiles(panel.urls)
-        }
+        if panel.runModal() == .OK { model.addFiles(panel.urls) }
     }
 
     private func chooseExportDestination() {
@@ -836,7 +1033,7 @@ struct ContentView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择导出的文件夹或 ZIP"
+        panel.prompt = "选择配置包 ZIP 或文件夹"
         if panel.runModal() == .OK, let url = panel.url {
             model.loadBundle(url)
         }
@@ -859,33 +1056,57 @@ struct EditView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("编辑文件")
-                .font(.system(size: 18, weight: .bold))
-            Text("项目内相对路径")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.secondary)
-            TextField("relative/path", text: $path)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12, design: .monospaced))
-            if item.isText {
-                Text("内容")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.secondary)
-                TextEditor(text: $text)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9).fill(Palette.accentSoft)
+                    Image(systemName: "pencil.line").foregroundColor(Palette.accent)
+                }
+                .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("编辑文件").font(.system(size: 18, weight: .bold)).foregroundColor(Palette.text)
+                    Text(item.isText ? "可修改内容和项目内相对路径" : "二进制文件仅可修改相对路径")
+                        .font(.system(size: 11)).foregroundColor(Palette.muted)
+                }
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("项目内相对路径").font(.system(size: 10.5, weight: .semibold)).foregroundColor(Palette.muted)
+                TextField("relative/path", text: $path)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
-                    .frame(minHeight: 300)
+                    .foregroundColor(Palette.text)
+                    .padding(9)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.field))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke))
+            }
+            if item.isText {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("内容").font(.system(size: 10.5, weight: .semibold)).foregroundColor(Palette.muted)
+                    TextEditor(text: $text)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Palette.text)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.field))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke))
+                        .frame(minHeight: 300)
+                }
             } else {
-                Text("二进制文件（如 keystore/证书），只能修改导入路径，内容不可编辑。")
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
+                HStack(spacing: 7) {
+                    Image(systemName: "lock.fill").foregroundColor(Palette.accent)
+                    Text("二进制文件（keystore/证书），内容不可编辑。")
+                        .font(.system(size: 11.5)).foregroundColor(Palette.muted)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.field))
             }
             if !localError.isEmpty {
-                Text(localError).foregroundColor(.red).font(.system(size: 11))
+                Text(localError).foregroundColor(Palette.red).font(.system(size: 11))
             }
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }
+                Button("取消") { dismiss() }.buttonStyle(SecondaryButtonStyle())
                 Button("保存") {
                     guard let safe = safeRelative(path) else {
                         localError = "路径不能为空、不能是绝对路径、不能包含 .."
@@ -894,12 +1115,13 @@ struct EditView: View {
                     onSave(EditItem(fileID: item.fileID, path: safe, text: text,
                                     isText: item.isText, isBinary: item.isBinary))
                     dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
+                }.buttonStyle(PrimaryButtonStyle())
             }
         }
-        .padding(20)
-        .frame(width: 680, height: item.isText ? 520 : 230)
+        .padding(22)
+        .background(Palette.bg)
+        .preferredColorScheme(.dark)
+        .frame(width: 700, height: item.isText ? 540 : 280)
     }
 }
 

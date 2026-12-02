@@ -1,0 +1,844 @@
+import SwiftUI
+import AppKit
+import CryptoKit
+import Foundation
+
+// MARK: - Model types
+
+enum ToolMode: String, CaseIterable, Identifiable {
+    case export = "导出"
+    case importMode = "导入"
+    var id: String { rawValue }
+}
+
+struct PrivateFile: Identifiable {
+    let id = UUID()
+    var relativePath: String
+    var sourceURL: URL?
+    var data: Data?
+    var selected: Bool = true
+    var isCertificate: Bool
+    var sha256: String
+    var size: Int
+    var status: String
+    var isText: Bool
+}
+
+struct EditItem: Identifiable {
+    let id = UUID()
+    let fileID: UUID
+    var path: String
+    var text: String
+    var isText: Bool
+    var isBinary: Bool
+}
+
+struct ProjectConfig: Decodable {
+    let include: [String]?
+    let exclude: [String]?
+}
+
+struct Manifest: Codable {
+    var format: Int
+    var tool: String
+    var project: String
+    var created_at: String
+    var files: [ManifestFile]
+}
+
+struct ManifestFile: Codable {
+    var path: String
+    var sha256: String
+    var size: Int
+}
+
+// MARK: - Generic discovery
+
+enum Discovery {
+    static let defaultPatterns = [
+        ".env", ".env.*", "*.env",
+        "local.properties", "local.env",
+        "config.local.js", "config.local.ts", "config.local.*",
+        "project.private.config.json",
+        "secrets.*", "credentials.*", "*.secret", "*.secrets",
+        "id_rsa", "id_ed25519", "*.pem", "*.key",
+        "*.jks", "*.keystore", "keystore-password*.txt",
+        "*.p12", "*.pfx", "*.cer", "*.mobileprovision",
+        "*.tfvars", "*.tfstate", "*.tfstate.backup"
+    ]
+    static let defaultDirs = Set(["private", ".secrets", "secrets", "certs"])
+    static let excludeDirs = Set([
+        ".git", ".hg", ".svn", "node_modules", "bower_components",
+        "build", "dist", "out", "target", "vendor", "Pods", "DerivedData",
+        ".venv", "venv", "env", "__pycache__", ".gradle", ".idea", ".vscode",
+        ".cache", ".next", ".nuxt", "coverage", "tmp", "temp",
+        "android/tools", "windows/.cache", "windows/.native-build", "macos/build"
+    ])
+    static let excludePatterns = ["*.example", "*.sample", "*.template", "*.md", "*.rst", "*.lock", "*.log", ".DS_Store"]
+
+    static func configURL(_ root: URL) -> URL {
+        root.appendingPathComponent(".private-config.json")
+    }
+
+    static func loadConfig(_ root: URL) -> ProjectConfig? {
+        let url = configURL(root)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(ProjectConfig.self, from: data)
+    }
+
+    static func globRegex(_ pattern: String) -> NSRegularExpression? {
+        var out = "^"
+        let chars = Array(pattern)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c == "*" {
+                if i + 1 < chars.count && chars[i + 1] == "*" {
+                    if i + 2 < chars.count && chars[i + 2] == "/" {
+                        out += "(?:.*/)?"
+                        i += 3
+                    } else {
+                        out += ".*"
+                        i += 2
+                    }
+                } else {
+                    out += "[^/]*"
+                    i += 1
+                }
+            } else if c == "?" {
+                out += "[^/]"
+                i += 1
+            } else {
+                out += NSRegularExpression.escapedPattern(for: String(c))
+                i += 1
+            }
+        }
+        out += "$"
+        return try? NSRegularExpression(pattern: out)
+    }
+
+    static func matches(_ relative: String, _ patterns: [String]) -> Bool {
+        let name = URL(fileURLWithPath: relative).lastPathComponent
+        for pattern in patterns {
+            if let regex = globRegex(pattern) {
+                let range = NSRange(relative.startIndex..<relative.endIndex, in: relative)
+                if regex.firstMatch(in: relative, options: [], range: range) != nil {
+                    return true
+                }
+                let nameRange = NSRange(name.startIndex..<name.endIndex, in: name)
+                if regex.firstMatch(in: name, options: [], range: nameRange) != nil {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func excluded(_ relative: String, patterns: [String]) -> Bool {
+        let parts = relative.split(separator: "/").map(String.init)
+        for part in parts {
+            if excludeDirs.contains(part) { return true }
+            if excludeDirs.contains(relative) { return true }
+        }
+        return matches(relative, patterns + excludePatterns)
+    }
+
+    static func discover(_ root: URL) -> (files: [URL], source: String) {
+        let config = loadConfig(root)
+        let include = config?.include ?? []
+        let exclude = config?.exclude ?? []
+        var urls: [URL] = []
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: keys,
+            options: [.skipsPackageDescendants], errorHandler: { _, _ in true }) else {
+            return ([], config != nil ? ".private-config.json" : "自动发现")
+        }
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isSymbolicLink == true { continue }
+            guard values?.isRegularFile == true else { continue }
+            let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            guard url.path.hasPrefix(base) else { continue }
+            let relative = String(url.path.dropFirst(base.count))
+            if excluded(relative, patterns: exclude) { continue }
+            if config != nil {
+                if matches(relative, include) { urls.append(url) }
+            } else {
+                let parts = relative.split(separator: "/").map(String.init)
+                let inPrivate = parts.dropLast().contains { defaultDirs.contains($0) }
+                if inPrivate || matches(relative, defaultPatterns) {
+                    urls.append(url)
+                }
+            }
+        }
+        urls.sort { $0.path < $1.path }
+        return (urls, config != nil ? ".private-config.json" : "自动发现")
+    }
+}
+
+// MARK: - Helpers
+
+func sha256(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+func textData(_ data: Data) -> String? {
+    String(data: data, encoding: .utf8)
+}
+
+func isCertificate(_ path: String) -> Bool {
+    let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+    return ext == "p12" || ext == "pfx"
+}
+
+func identityHint(_ path: String) -> String {
+    let stem = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent.lowercased()
+    if stem.contains("developer") { return "Developer ID Application" }
+    if stem.contains("development") || stem.contains("apple") { return "Apple Development" }
+    return ""
+}
+
+func byteText(_ size: Int) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+}
+
+func timestamp() -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyyMMdd-HHmmss"
+    return formatter.string(from: Date())
+}
+
+func isoNow() -> String {
+    let formatter = ISO8601DateFormatter()
+    return formatter.string(from: Date())
+}
+
+func safeRelative(_ value: String) -> String? {
+    if value.isEmpty || value.hasPrefix("/") || value.hasPrefix("\\") { return nil }
+    let parts = value.split(separator: "/")
+    if parts.contains("..") { return nil }
+    return value
+}
+
+func chmod600(_ url: URL) {
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+}
+
+func runProcess(_ executable: String, _ arguments: [String]) -> (Int32, String) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = arguments
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = pipe
+    do {
+        try process.run()
+    } catch {
+        return (-1, error.localizedDescription)
+    }
+    process.waitUntilExit()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+// MARK: - App model
+
+@MainActor
+final class PrivateConfigModel: ObservableObject {
+    @Published var mode: ToolMode = .export
+    @Published var projectURL: URL?
+    @Published var bundleURL: URL?
+    @Published var files: [PrivateFile] = []
+    @Published var log: String = ""
+    @Published var busy = false
+    @Published var editing: EditItem?
+    @Published var errorMessage: String?
+    @Published var showError = false
+
+    func append(_ message: String) {
+        log += log.isEmpty ? message : "\n" + message
+        if log.count > 200_000 { log = String(log.suffix(150_000)) }
+    }
+
+    func fail(_ message: String) {
+        append("✗ " + message)
+        errorMessage = message
+        showError = true
+    }
+
+    func reset() {
+        files = []
+        bundleURL = nil
+        log = ""
+        editing = nil
+    }
+
+    // MARK: Export scan
+
+    func scanProject() {
+        guard let root = projectURL else { return }
+        files = []
+        let result = Discovery.discover(root)
+        append("扫描来源: \(result.source)，找到 \(result.files.count) 个文件")
+        for url in result.files {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            let relative = relativePath(url, root: root)
+            guard let relative, let safe = safeRelative(relative) else { continue }
+            let text = textData(data)
+            files.append(PrivateFile(
+                relativePath: safe,
+                sourceURL: url,
+                data: data,
+                selected: true,
+                isCertificate: isCertificate(safe),
+                sha256: sha256(data),
+                size: data.count,
+                status: "待导出",
+                isText: text != nil
+            ))
+        }
+    }
+
+    func relativePath(_ url: URL, root: URL) -> String? {
+        let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard url.path.hasPrefix(base) else { return nil }
+        return String(url.path.dropFirst(base.count))
+    }
+
+    func addFiles(_ urls: [URL]) {
+        guard let root = projectURL else { return }
+        var existing = Set(files.map { $0.relativePath })
+        for url in urls {
+            guard let relative = relativePath(url, root: root), let safe = safeRelative(relative) else {
+                append("跳过项目外文件: \(url.path)")
+                continue
+            }
+            if existing.contains(safe) { continue }
+            guard let data = try? Data(contentsOf: url) else { continue }
+            files.append(PrivateFile(
+                relativePath: safe, sourceURL: url, data: data,
+                selected: true, isCertificate: isCertificate(safe),
+                sha256: sha256(data), size: data.count,
+                status: "待导出", isText: textData(data) != nil))
+            existing.insert(safe)
+        }
+    }
+
+    // MARK: Export
+
+    func export(to parent: URL) {
+        guard let root = projectURL else { return }
+        let selected = files.filter { $0.selected }
+        guard !selected.isEmpty else { fail("没有选中要导出的文件。"); return }
+        let projectName = root.lastPathComponent.replacingOccurrences(of: " ", with: "-")
+        var folder = parent.appendingPathComponent("\(projectName)-private-\(timestamp())")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: folder.path) {
+            folder = parent.appendingPathComponent("\(projectName)-private-\(timestamp())-\(suffix)")
+            suffix += 1
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var entries: [ManifestFile] = []
+            for file in selected {
+                let data: Data
+                if let stored = file.data { data = stored }
+                else if let source = file.sourceURL, let loaded = try? Data(contentsOf: source) { data = loaded }
+                else { throw NSError(domain: "PrivateConfig", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法读取 \(file.relativePath)"]) }
+                let destination = folder.appendingPathComponent("files").appendingPathComponent(file.relativePath)
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: destination, options: .atomic)
+                chmod600(destination)
+                entries.append(ManifestFile(path: file.relativePath, sha256: sha256(data), size: data.count))
+            }
+            let manifest = Manifest(format: 1, tool: "private-config-macos", project: root.lastPathComponent,
+                                    created_at: isoNow(), files: entries.sorted { $0.path < $1.path })
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let manifestData = try encoder.encode(manifest)
+            try manifestData.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            let zip = folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".zip")
+            try? FileManager.default.removeItem(at: zip)
+            let (code, output) = runProcess("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", folder.path, zip.path])
+            if code != 0 {
+                append("ZIP 创建失败: \(output)")
+                append("文件夹已生成: \(folder.path)")
+            } else {
+                append("已导出文件夹: \(folder.path)")
+                append("已生成 ZIP: \(zip.path)")
+                NSWorkspace.shared.activateFileViewerSelecting([zip])
+            }
+            append("注意：导出内容不加密，请放在安全位置。")
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    // MARK: Import preview
+
+    func loadBundle(_ url: URL) {
+        reset()
+        var root = url
+        var temp: URL?
+        if url.pathExtension.lowercased() == "zip" {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("private-config-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let (code, output) = runProcess("/usr/bin/ditto", ["-x", "-k", url.path, dir.path])
+            guard code == 0 else { fail("ZIP 解压失败: \(output)"); return }
+            temp = dir
+            root = dir
+        }
+        defer { if let temp { try? FileManager.default.removeItem(at: temp) } }
+        guard let manifestURL = findManifest(in: root) else {
+            fail("没有找到 manifest.json；请选择本工具导出的文件夹或 ZIP。")
+            return
+        }
+        guard let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+              manifest.format == 1 else {
+            fail("manifest.json 格式不正确。")
+            return
+        }
+        let base = manifestURL.deletingLastPathComponent()
+        append("归档项目: \(manifest.project)，创建于 \(manifest.created_at)")
+        var loaded: [PrivateFile] = []
+        for entry in manifest.files {
+            guard let safe = safeRelative(entry.path) else { continue }
+            let source = base.appendingPathComponent("files").appendingPathComponent(safe)
+            let fileData = try? Data(contentsOf: source)
+            if let fileData, sha256(fileData) == entry.sha256 {
+                loaded.append(PrivateFile(
+                    relativePath: safe, sourceURL: source, data: fileData,
+                    selected: true, isCertificate: isCertificate(safe),
+                    sha256: entry.sha256, size: fileData.count,
+                    status: "SHA-256 校验通过", isText: textData(fileData) != nil))
+            } else {
+                loaded.append(PrivateFile(
+                    relativePath: safe, sourceURL: source, data: fileData,
+                    selected: false, isCertificate: isCertificate(safe),
+                    sha256: entry.sha256, size: fileData?.count ?? entry.size,
+                    status: "校验失败，已取消选择", isText: fileData.flatMap(textData) != nil))
+            }
+        }
+        files = loaded
+        bundleURL = url
+        append("预览 \(files.count) 个文件，确认后点“应用导入”。")
+    }
+
+    func findManifest(in root: URL) -> URL? {
+        let direct = root.appendingPathComponent("manifest.json")
+        if FileManager.default.fileExists(atPath: direct.path) { return direct }
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey]) else { return nil }
+        for case let url as URL in enumerator where url.lastPathComponent == "manifest.json" {
+            return url
+        }
+        return nil
+    }
+
+    // MARK: Import apply
+
+    func applyImport() {
+        guard let root = projectURL else { fail("请先选择导入目标项目文件夹。"); return }
+        let selected = files.filter { $0.selected }
+        guard !selected.isEmpty else { fail("没有选中要导入的文件。"); return }
+        let backupRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".private-config-backups")
+            .appendingPathComponent("\(root.lastPathComponent)-\(timestamp())")
+        do {
+            try FileManager.default.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: backupRoot.path)
+            for file in selected {
+                guard let data = file.data else { continue }
+                let destination = root.appendingPathComponent(file.relativePath)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    let backup = backupRoot.appendingPathComponent(file.relativePath)
+                    try FileManager.default.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? FileManager.default.copyItem(at: destination, to: backup)
+                    chmod600(backup)
+                }
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: destination, options: .atomic)
+                chmod600(destination)
+                append("已写入 \(file.relativePath)")
+            }
+            append("原文件备份: \(backupRoot.path)")
+            installCertificates(selected)
+            append("导入完成。")
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    // MARK: Certificates
+
+    func securityIdentities() -> String {
+        let (_, output) = runProcess("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"])
+        return output
+    }
+
+    func identityExists(hint: String) -> Bool {
+        let output = securityIdentities()
+        if hint.isEmpty {
+            return output.contains("Developer ID Application") || output.contains("Apple Development")
+        }
+        return output.lowercased().contains(hint.lowercased())
+    }
+
+    func installCertificates(_ selected: [PrivateFile]) {
+        let certs = selected.filter { $0.isCertificate }
+        if certs.isEmpty { return }
+        for cert in certs {
+            let hint = identityHint(cert.relativePath)
+            if identityExists(hint: hint) {
+                append("证书已存在，跳过: \(cert.relativePath)")
+                continue
+            }
+            guard cert.data != nil else { continue }
+            guard let password = askCertificatePassword(name: URL(fileURLWithPath: cert.relativePath).lastPathComponent) else {
+                append("跳过证书: \(cert.relativePath)")
+                continue
+            }
+            guard let root = projectURL else { continue }
+            let path = root.appendingPathComponent(cert.relativePath)
+            let (code, output) = runProcess("/usr/bin/security", [
+                "import", path.path,
+                "-k", FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Keychains/login.keychain-db").path,
+                "-P", password,
+                "-T", "/usr/bin/codesign",
+                "-T", "/usr/bin/security"
+            ])
+            if code == 0 {
+                append("证书已导入: \(cert.relativePath)")
+                append("如系统弹窗，请允许 codesign/security 访问该私钥。")
+            } else {
+                append("证书导入失败 \(cert.relativePath): \(output)")
+            }
+        }
+    }
+
+    func askCertificatePassword(name: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = "安装证书"
+        alert.informativeText = "输入 \(name) 的密码；留空跳过。"
+        alert.addButton(withTitle: "安装")
+        alert.addButton(withTitle: "跳过")
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        alert.accessoryView = field
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn else { return nil }
+        let value = field.stringValue
+        return value.isEmpty ? nil : value
+    }
+
+    // MARK: Editing
+
+    func beginEdit(_ id: UUID) {
+        guard let file = files.first(where: { $0.id == id }) else { return }
+        let data = file.data ?? file.sourceURL.flatMap { try? Data(contentsOf: $0) }
+        let text = data.flatMap(textData) ?? ""
+        editing = EditItem(fileID: id, path: file.relativePath, text: text,
+                           isText: data.flatMap(textData) != nil, isBinary: data.flatMap(textData) == nil)
+    }
+
+    func saveEdit(_ item: EditItem) {
+        guard let index = files.firstIndex(where: { $0.id == item.fileID }) else { return }
+        guard let safe = safeRelative(item.path) else {
+            fail("相对路径不合法：\(item.path)")
+            return
+        }
+        var file = files[index]
+        file.relativePath = safe
+        file.isCertificate = isCertificate(safe)
+        if item.isText {
+            let data = Data(item.text.utf8)
+            file.data = data
+            file.size = data.count
+            file.sha256 = sha256(data)
+            file.isText = true
+            file.status = mode == .export ? "待导出（已修改）" : "已修改，待导入"
+        }
+        files[index] = file
+        editing = nil
+    }
+
+    func selectAll(_ value: Bool) {
+        for i in files.indices { files[i].selected = value }
+    }
+
+    func removeSelected() {
+        files.removeAll { $0.selected }
+    }
+}
+
+// MARK: - UI
+
+struct ContentView: View {
+    @StateObject private var model = PrivateConfigModel()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            modeRow
+            projectRow
+            toolbar
+            fileList
+            logView
+        }
+        .padding(18)
+        .frame(minWidth: 900, minHeight: 720)
+        .sheet(item: $model.editing) { item in
+            EditView(item: item) { updated in
+                model.saveEdit(updated)
+            }
+        }
+        .alert("操作失败", isPresented: $model.showError) {
+            Button("好") {}
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("项目敏感配置")
+                    .font(.system(size: 24, weight: .bold))
+                Text("导出文件夹 + ZIP；导入前预览、勾选和编辑。不加密，便于手动检查。")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            if model.busy { ProgressView().controlSize(.small) }
+        }
+    }
+
+    private var modeRow: some View {
+        Picker("模式", selection: $model.mode) {
+            ForEach(ToolMode.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 260)
+        .onChange(of: model.mode) { _ in model.reset() }
+    }
+
+    private var projectRow: some View {
+        HStack {
+            Text("项目文件夹：")
+                .font(.system(size: 12, weight: .semibold))
+            Text(model.projectURL?.path ?? "未选择")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button("选择项目") { chooseProject() }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            if model.mode == .export {
+                Button("重新扫描") { model.scanProject() }
+                Button("添加文件") { addFiles() }
+                Button("全选") { model.selectAll(true) }
+                Button("取消全选") { model.selectAll(false) }
+                Spacer()
+                Button("导出文件夹 + ZIP") { chooseExportParent() }
+                    .keyboardShortcut(.defaultAction)
+            } else {
+                Button("选择归档文件夹/ZIP") { chooseBundle() }
+                Button("全选") { model.selectAll(true) }
+                Button("取消全选") { model.selectAll(false) }
+                Spacer()
+                Button("应用导入") { model.applyImport() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.files.isEmpty)
+            }
+        }
+        .disabled(model.busy)
+    }
+
+    private var fileList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(model.mode == .export ? "导出文件预览" : "导入文件预览")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(model.files.filter { $0.selected }.count)/\(model.files.count) 已选")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+            List {
+                ForEach($model.files) { $file in
+                    HStack(spacing: 10) {
+                        Toggle("", isOn: $file.selected).labelsHidden()
+                        Image(systemName: file.isCertificate ? "lock.shield" : "doc.text")
+                            .foregroundColor(file.isCertificate ? .orange : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(file.relativePath)
+                                .font(.system(size: 12, design: .monospaced))
+                            Text(file.status)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(file.status.contains("失败") ? .red : .secondary)
+                        }
+                        Spacer()
+                        Text(byteText(file.size))
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                        Button("编辑") { model.beginEdit(file.id) }
+                            .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .frame(minHeight: 260)
+        }
+    }
+
+    private var logView: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("日志")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("清空") { model.log = "" }
+                    .buttonStyle(.borderless)
+            }
+            ScrollView {
+                Text(model.log.isEmpty ? "等待操作…" : model.log)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .frame(height: 110)
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    private func chooseProject() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择项目文件夹"
+        if panel.runModal() == .OK, let url = panel.url {
+            model.projectURL = url
+            if model.mode == .export {
+                model.scanProject()
+            }
+        }
+    }
+
+    private func addFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "添加文件"
+        if panel.runModal() == .OK {
+            model.addFiles(panel.urls)
+        }
+    }
+
+    private func chooseExportParent() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "选择导出位置"
+        if panel.runModal() == .OK, let url = panel.url {
+            model.export(to: url)
+        }
+    }
+
+    private func chooseBundle() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择导出的文件夹或 ZIP"
+        if panel.runModal() == .OK, let url = panel.url {
+            model.loadBundle(url)
+        }
+    }
+}
+
+struct EditView: View {
+    let item: EditItem
+    let onSave: (EditItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: String
+    @State private var text: String
+    @State private var localError = ""
+
+    init(item: EditItem, onSave: @escaping (EditItem) -> Void) {
+        self.item = item
+        self.onSave = onSave
+        _path = State(initialValue: item.path)
+        _text = State(initialValue: item.text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("编辑文件")
+                .font(.system(size: 18, weight: .bold))
+            Text("项目内相对路径")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary)
+            TextField("relative/path", text: $path)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+            if item.isText {
+                Text("内容")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                TextEditor(text: $text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(minHeight: 300)
+            } else {
+                Text("二进制文件（如 keystore/证书），只能修改导入路径，内容不可编辑。")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+            if !localError.isEmpty {
+                Text(localError).foregroundColor(.red).font(.system(size: 11))
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("保存") {
+                    guard let safe = safeRelative(path) else {
+                        localError = "路径不能为空、不能是绝对路径、不能包含 .."
+                        return
+                    }
+                    onSave(EditItem(fileID: item.fileID, path: safe, text: text,
+                                    isText: item.isText, isBinary: item.isBinary))
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 680, height: item.isText ? 520 : 230)
+    }
+}
+
+@main
+struct PrivateConfigToolApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+        .windowStyle(.titleBar)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+        }
+    }
+}

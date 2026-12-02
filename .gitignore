@@ -1,0 +1,6 @@
+build-private-config/
+PrivateConfigTool.app/
+PrivateConfigTool.zip
+private/
+*.private-backup
+.DS_Store

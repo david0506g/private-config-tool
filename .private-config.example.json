@@ -1,0 +1,13 @@
+{
+  "include": [
+    "local.properties",
+    "config.local.js",
+    "local.env",
+    ".env",
+    "private/**/*"
+  ],
+  "exclude": [
+    "private/**/*.md",
+    "private/**/*.example"
+  ]
+}

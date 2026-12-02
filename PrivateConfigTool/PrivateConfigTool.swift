@@ -210,6 +210,13 @@ func timestamp() -> String {
     return formatter.string(from: Date())
 }
 
+func timeStampForFile() -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyyMMdd"
+    return formatter.string(from: Date())
+}
+
 func isoNow() -> String {
     let formatter = ISO8601DateFormatter()
     return formatter.string(from: Date())
@@ -328,17 +335,15 @@ final class PrivateConfigModel: ObservableObject {
 
     // MARK: Export
 
-    func export(to parent: URL) {
+    func export(to zipURL: URL) {
         guard let root = projectURL else { return }
         let selected = files.filter { $0.selected }
         guard !selected.isEmpty else { fail("没有选中要导出的文件。"); return }
         let projectName = root.lastPathComponent.replacingOccurrences(of: " ", with: "-")
-        var folder = parent.appendingPathComponent("\(projectName)-private-\(timestamp())")
-        var suffix = 2
-        while FileManager.default.fileExists(atPath: folder.path) {
-            folder = parent.appendingPathComponent("\(projectName)-private-\(timestamp())-\(suffix)")
-            suffix += 1
-        }
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("private-config-export-\(UUID().uuidString)")
+        let folder = temp.appendingPathComponent("\(projectName)-private-\(timestamp())")
+        defer { try? FileManager.default.removeItem(at: temp) }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             var entries: [ManifestFile] = []
@@ -357,21 +362,23 @@ final class PrivateConfigModel: ObservableObject {
                                     created_at: isoNow(), files: entries.sorted { $0.path < $1.path })
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let manifestData = try encoder.encode(manifest)
-            try manifestData.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+            try encoder.encode(manifest).write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            let zip = folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".zip")
-            try? FileManager.default.removeItem(at: zip)
-            let (code, output) = runProcess("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", folder.path, zip.path])
-            if code != 0 {
-                append("ZIP 创建失败: \(output)")
-                append("文件夹已生成: \(folder.path)")
-            } else {
-                append("已导出文件夹: \(folder.path)")
-                append("已生成 ZIP: \(zip.path)")
-                NSWorkspace.shared.activateFileViewerSelecting([zip])
+
+            try? FileManager.default.removeItem(at: zipURL)
+            let (code, output) = runProcess("/usr/bin/ditto", [
+                "-c", "-k", "--sequesterRsrc", "--keepParent",
+                folder.path, zipURL.path
+            ])
+            guard code == 0, FileManager.default.fileExists(atPath: zipURL.path) else {
+                fail("ZIP 创建失败：\(output)")
+                return
             }
-            append("注意：导出内容不加密，请放在安全位置。")
+            chmod600(zipURL)
+            append("已导出配置包: \(zipURL.path)")
+            append("ZIP 内包含文件夹 \(folder.lastPathComponent) 和 manifest.json。")
+            append("注意：内容不加密，请放在安全位置。")
+            NSWorkspace.shared.activateFileViewerSelecting([zipURL])
         } catch {
             fail(error.localizedDescription)
         }
@@ -668,7 +675,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("项目敏感配置")
                     .font(.system(size: 24, weight: .bold))
-                Text("导出文件夹 + ZIP；导入前预览、勾选和编辑。不加密，便于手动检查。")
+                Text("导出配置包（ZIP）；导入前预览、勾选和编辑。不加密，便于手动检查。")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
             }
@@ -711,7 +718,7 @@ struct ContentView: View {
                 Button("全选") { model.selectAll(true) }
                 Button("取消全选") { model.selectAll(false) }
                 Spacer()
-                Button("导出文件夹 + ZIP") { chooseExportParent() }
+                Button("导出配置包") { chooseExportDestination() }
                     .keyboardShortcut(.defaultAction)
             } else {
                 Button("选择归档文件夹/ZIP") { chooseBundle() }
@@ -812,11 +819,13 @@ struct ContentView: View {
         }
     }
 
-    private func chooseExportParent() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "选择导出位置"
+    private func chooseExportDestination() {
+        let projectName = model.projectURL?.lastPathComponent ?? "项目"
+        let panel = NSSavePanel()
+        panel.title = "导出配置包"
+        panel.nameFieldStringValue = "\(projectName)-private-\(timeStampForFile()).zip"
+        panel.allowedFileTypes = ["zip"]
+        panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url {
             model.export(to: url)
         }

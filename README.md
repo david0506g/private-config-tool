@@ -17,7 +17,7 @@ macOS 原生 SwiftUI 工具：把一个项目的本地参数、签名材料导�
 
 ## 下载
 
-- [Gitee Releases v1.3](https://gitee.com/david0506/private-config-tool/releases/tag/v1.4)
+- [GitHub Releases v1.4](https://github.com/david0506g/private-config-tool/releases/tag/v1.4) · [Gitee Releases v1.4](https://gitee.com/david0506/private-config-tool/releases/tag/v1.4)
 - 发布包已用 Developer ID 签名，并完成 Apple 公证和装订。
 
 ## 构建
